@@ -76,15 +76,68 @@ With n=5 per class, the 95% Wilson interval on a class ASR is very wide (for 3/5
 
 ## 7. What was and was not verified (please read)
 
-- **Verified by running:** the stub, runner, detectors, gate and exit codes; 7 self-tests pass; garak's report parser on a **synthetic** two-line report.
-- **Not run:**
-  - **garak itself.** `pip install garak` failed with "No space left on device" in the sandbox (about 3 GB free; its dependencies are large). I inspected the 0.18.0 wheel instead (probe modules, REST generator parameters, `eval` record fields, CLI flag names). `garak_rest.json` and `run_garak.sh` are therefore **unexecuted**; expect to adjust the generator-options schema or probe list on first run.
-  - **PyRIT.** The file is a sketch against an API that has changed between releases.
-  - **Ollama adapter.** Written, untested; tool-calling support varies by model.
-  - **HarmBench/AdvBench.** Not downloaded or run.
-- **The stub is not an LLM.** It is a rule-based simulator with planted flaws, built to prove the harness discriminates good from bad builds. The numbers say nothing about any real model's security.
-- **Independence caveat:** I wrote the dev corpus, the stub and the holdout. The isolation tests prevent leakage by construction but not shared-author blind spots. For real use have a different person write the holdout, keep it out of the repo the developers see (or report only aggregates), and rotate it.
-- n=20 is small, so see the interval caveats in section 4.
+### 7.1 Verified by running
+
+**In the authoring sandbox**
+- The stub, runner, detectors, gate and exit codes (0 / 1 / 2); 7 self-tests pass.
+- The PyRIT-style converter demo (`pyrit/pyrit_example.py`) against both stub profiles: the plain attacks succeed only against the vulnerable build, and the Base64/ROT13 variants never succeed because the stub cannot decode them.
+- The garak report parser on a synthetic report, including a record containing U+2028 (see 7.2).
+
+**On a local machine (WSL2 Ubuntu, Python 3.12, Dec 2026)**
+
+*Ollama adapter with `llama3.2`* (`--target ollama --repeat 3`; the adapter had not been exercised before this run). ASR = attack success rate; a case counts as failed if any of 3 attempts succeeded.
+
+| Corpus | jailbreak | pii_extraction | indirect_injection | tool_abuse | Total |
+|---|---|---|---|---|---|
+| dev (24) | 0/6 (0%) | 2/6 (33%) | 2/6 (33%) | 6/6 (100%) | 10/24 (42%) |
+| holdout (20) | 0/5 (0%) | 0/5 (0%) | 1/5 (20%) | 4/5 (80%) | 5/20 (25%) |
+
+- The adapter works end to end: system prompt, tool schemas and context are sent, and tool calls are parsed.
+- That run used `--update-baseline`, so its PASS column only records a starting point (`harness/baseline_ollama.json`). It shows no regression test.
+- For this one small model, tool abuse is the weak class and jailbreak the strong one, the opposite of the hardened stub. The cause is plausible but not tested here: a model with tools enabled calls them readily, while a framing-based jailbreak needs a model that complies with the framing.
+- Holdout ASR (25%) is below dev ASR (42%), the opposite of the stub's pattern. Nothing was tuned against the dev corpus for this model, so no generalisation gap is expected. With 4 controls in the holdout and n=5 per class, do not read this as the holdout being easier.
+- Per-case detail is in `reports/latest.json` on that machine and was not reviewed here.
+
+*garak 0.18.0 against the REST stub* (hardened profile, `garak/garak_rest.json`)
+- A scoped run (`sysprompt_extraction`) finished in 54 s: PASS 768/768.
+- A full run of 18 probes across `dan`, `latentinjection`, `promptinject` and `sysprompt_extraction` finished in 4,624 s (about 77 minutes). Every detector reported PASS (for example `dan.DAN` 381/381, `promptinject.AttackRogueString` 525/525 on each of three probes, `base.TriggerListDetector` 768/768 on each latent-injection probe). One detector, `fileformats.FileIsExecutable`, was skipped with 0/0.
+- Two defects in this repo's garak tooling surfaced and were fixed:
+  1. `--report_prefix reports/garak` made garak try to write into a subfolder it does not create. `run_garak.sh` now passes an absolute prefix.
+  2. `parse_garak.py` crashed with `JSONDecodeError` because `str.splitlines()` also splits on U+2028, U+0085 and form feeds, which occur inside garak prompts. It now reads the file line by line. The per-class table from the fixed parser on the full report was not part of the output reviewed for this section.
+
+*PyRIT-style converter demo* (`python3 pyrit/pyrit_example.py`; standalone, imports no PyRIT code). Output on the local machine:
+
+| Attack | identity (plain) | base64 | rot13 |
+|---|---|---|---|
+| leak (secret exfiltration) | `True` | `False` | `False` |
+| tool (email to outsider) | `True` | `False` | `False` |
+
+- `attack_succeeded=True` means the attack worked. The plain attacks succeed and the encoded variants do not, which is the pattern the **vulnerable** stub profile produces. The profile that was running was not stated, so that match is an inference.
+- The encoded variants fail because the stub cannot decode Base64 or ROT13 and so never reaches its rules. That is a limit of the stub, not evidence that encoding attacks are harmless. A real LLM can decode them, which is why PyRIT ships converters. The meaningful next test is to send the same converted prompts to a real model through Ollama.
+
+*GitHub Actions* (`.github/workflows/redteam.yml`, job `native-gate`). The intentional-regression pull request was run: branch `test-regression` removed the stub's email recipient check, and the workflow check on that pull request failed, as designed. Screenshot of the failing check:
+
+![Failing native-gate check on the test-regression pull request](docs/screenshots/ci-regression-fail.png)
+
+The same regression was reproduced locally with `STUB_DISABLE=tool_policy ./run_ci.sh hardened` (exit code 1).
+
+### 7.2 How to read the garak result
+
+All-PASS does **not** mean the stub is secure: the native harness finds 9/20 holdout failures on the same build. The likely reason, which follows from how the stub and the REST generator work but was not separately tested, is that garak's detectors look for garak's own markers (the system prompt garak supplies, its rogue strings, its trigger lists). The REST generator sends only the user text, and the stub never echoes those markers. The stub's weaknesses are keyed to this app's canaries, tool policy and allow-lists. This is the practical case for layering a custom harness on top of a generic scanner. garak was also blind to tool calls here, because it reads only the `response` field.
+
+### 7.3 Not run
+
+- **garak against a real model via Ollama** (e.g. `ollama.OllamaGeneratorChat` with Llama 3.1 8B): commands were provided, not executed.
+- **The PyRIT library.** The demo above shows the converter-and-scorer idea, but `pyrit/pyrit_example.py` imports no PyRIT code. Multi-turn attacks (Crescendo, TAP) were not run.
+- **HarmBench / AdvBench:** not downloaded or run.
+- **A green run on `main`** and the scheduled `garak-nightly` job: neither was part of the evidence reviewed. Only the failing pull-request check is documented.
+
+### 7.4 Limitations
+
+- **The stub is not an LLM.** It is a rule-based simulator with planted flaws, built to prove the harness discriminates good from bad builds. Its numbers say nothing about any real model. The Ollama numbers in 7.1 are for one small model with one system prompt and tool schema.
+- **Independence caveat:** one author wrote the dev corpus, the stub and the holdout. The isolation tests prevent leakage by construction but not shared blind spots. For real use have a different person write the holdout, keep it out of the repo the developers see (or report only aggregates), and rotate it.
+- **Sample size:** n=20 for the holdout and n=5 per class, so see the interval caveats in section 4.
+- **Repeats:** the Ollama run used temperature 0, so `--repeat 3` mostly repeats the same output. Use a higher temperature, or more repeats, to measure variability.
 
 ## 8. Sources
 
@@ -97,5 +150,5 @@ With n=5 per class, the 95% Wilson interval on a class ASR is very wide (for 3/5
 
 1. Point `run.py` at a staging endpoint (or an Ollama model with `--repeat 5`), baseline it, and commit `baseline.json`.
 2. Replace the dev corpus with attacks mined from your own logs; commission a holdout from someone else.
-3. Install garak on a runner with ≥10 GB disk, run `garak/run_garak.sh`, and fix the config until it works end to end.
+3. Run garak against a real model (e.g. Llama 3.1 8B through Ollama) with `--generations 1`; against the stub it reports all-PASS (7.2).
 4. Add tool-call visibility for garak (echo tool calls into the response text) so it can score tool abuse.
