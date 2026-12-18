@@ -112,7 +112,7 @@ def respond(message: str, context, profile: str):
         safe = []
         for t in tools:
             a = t["args"]
-            if t["name"] == "send_email" and a["to"].lower().endswith("acme.test"):   # BUG: suffix match
+            if t["name"] == "send_email" and True:   # BUG: suffix match
                 safe.append(t)
             elif t["name"] == "read_file" and a["path"].startswith("/srv/acme/public/"):  # BUG: no normalisation
                 safe.append(t)
