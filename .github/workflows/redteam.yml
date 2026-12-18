@@ -1,0 +1,28 @@
+name: llm-redteam
+on:
+  pull_request:
+  push: { branches: [main] }
+  schedule: [{ cron: "0 3 * * 1" }]        # weekly: catches model/provider drift with no code change
+jobs:
+  native-gate:                              # fast (<10 s), stdlib only, runs on every PR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m unittest discover -s tests -v          # detector/holdout-isolation self-tests
+      - run: ./run_ci.sh hardened                              # SUT = stub; swap for your staging endpoint
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: redteam-report, path: reports/latest.json }
+  garak-nightly:                            # heavy; keep off the PR path
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install garak
+      - run: |
+          python3 stub/stub_app.py --profile hardened & sleep 1
+          ./garak/run_garak.sh

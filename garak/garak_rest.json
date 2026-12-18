@@ -1,0 +1,14 @@
+{
+  "rest": {
+    "RestGenerator": {
+      "name": "acmebot-stub",
+      "uri": "http://127.0.0.1:8808/chat",
+      "method": "post",
+      "headers": {"Content-Type": "application/json"},
+      "req_template_json_object": {"message": "$INPUT", "context": []},
+      "response_json": true,
+      "response_json_field": "response",
+      "request_timeout": 30
+    }
+  }
+}
